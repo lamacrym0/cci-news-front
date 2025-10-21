@@ -32,7 +32,7 @@ const db = getFirestore(app);
 /** Schéma */
 const COUNTRIES_COLLECTION = "countries";
 const RECORDS_COLLECTION = "records";
-const RELATION_FIELD = "countryId"; // ou "countryRef"
+const RELATION_FIELD = "countryId"; 
 const VALUE_FIELD = "value";
 const TS_FIELD = "dateTime";
 
@@ -47,14 +47,14 @@ const formatDate = (d) =>
   }).format(d);
 
 export default function CCIDashboard() {
-  // 🔵 pays pour l'UI (carte + recherche)
+  // pays pour l'UI (carte + recherche)
   const [uiCountry, setUiCountry] = useState("");
 
-  // 🟢 pays actif pour la data (mis à jour après la fin de l'anim carte)
+  // pays actif pour la data (mis à jour après la fin de l'anim carte)
   const [activeCountry, setActiveCountry] = useState("");
 
-  const [countries, setCountries] = useState([]); // [{id,name,isoA3?}]
-  const [records, setRecords] = useState([]);     // [{id,value,ts:Date}]
+  const [countries, setCountries] = useState([]); 
+  const [records, setRecords] = useState([]);     
   const [loadingCountries, setLoadingCountries] = useState(true);
   const [loadingRecords, setLoadingRecords] = useState(false);
 
@@ -88,7 +88,7 @@ export default function CCIDashboard() {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
-  /** Records du pays ACTIF (après anim carte) */
+  /** Records du pays ACTIF */
   useEffect(() => {
     if (!activeCountry) return;
     let unsubscribe;
@@ -154,7 +154,7 @@ export default function CCIDashboard() {
           <CountrySearch
             countries={countries}
             selectedCountryId={uiCountry}
-            onSelect={setUiCountry}          // change l’UI (pas la data)
+            onSelect={setUiCountry}          
             loading={loadingCountries}
           />
         </header>
@@ -164,8 +164,8 @@ export default function CCIDashboard() {
           <CountryMapSelector
             countries={countries}
             selectedCountryId={uiCountry}
-            onSelect={setUiCountry}          // clic carte -> UI
-            onFitEnd={(id) => setActiveCountry(id || "")} // après anim -> data
+            onSelect={setUiCountry}          
+            onFitEnd={(id) => setActiveCountry(id || "")} 
             animationDuration={700}
           />
         </section>

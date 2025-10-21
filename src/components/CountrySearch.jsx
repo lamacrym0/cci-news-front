@@ -9,9 +9,9 @@ const normalize = (s) =>
     .trim();
 
 export default function CountrySearch({
-  countries = [],            // [{ id, name, isoA3? }]
-  selectedCountryId,         // id actuel
-  onSelect,                  // (id) => void
+  countries = [],            
+  selectedCountryId,         
+  onSelect,                  
   loading = false,
   placeholder = "Rechercher un pays…",
   className = "",
@@ -132,7 +132,7 @@ export default function CountrySearch({
       {open && (
         <div
           className="absolute z-20 mt-1 w-72 overflow-hidden rounded-xl border border-gray-200 bg-white shadow-lg"
-          onMouseDown={(e) => e.preventDefault()} // évite le blur avant le click
+          onMouseDown={(e) => e.preventDefault()} 
         >
           {loading && (
             <div className="px-3 py-2 text-sm text-gray-500">Chargement…</div>

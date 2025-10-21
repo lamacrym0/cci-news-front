@@ -3,7 +3,7 @@ import { geoEqualEarth, geoPath } from "d3-geo";
 import { zoom, zoomIdentity } from "d3-zoom";
 import { select } from "d3-selection";
 
-const GEOJSON_URL = "/world-countries-50m.geo.json"; // 50m = bon compromis qualité/perf
+const GEOJSON_URL = "/world-countries-50m.geo.json";
 
 const PALETTE = [
   "rgba(59,130,246,0.35)",
@@ -17,26 +17,21 @@ const PALETTE = [
 const hoverColor = (rgba) =>
   rgba.replace(/rgba\((\d+),\s*(\d+),\s*(\d+),\s*([0-9.]+)\)/, (_m, r, g, b) => `rgba(${r},${g},${b},0.6)`);
 
-const hash = (s) => {
-  let h = 0;
-  for (let i = 0; i < (s?.length || 0); i++) h = (h * 31 + s.charCodeAt(i)) | 0;
-  return Math.abs(h);
-};
-
-const norm = (s) =>
-  s?.toString().normalize("NFD").replace(/\p{Diacritic}/gu, "").toLowerCase().replace(/[^a-z\s-]/g, "").trim();
+const hash = (s) => { let h = 0; for (let i = 0; i < (s?.length || 0); i++) h = (h * 31 + s.charCodeAt(i)) | 0; return Math.abs(h); };
+const norm = (s) => s?.toString().normalize("NFD").replace(/\p{Diacritic}/gu, "").toLowerCase().replace(/[^a-z\s-]/g, "").trim();
 
 export default function CountryMapSelector({
   countries = [],            // [{ id, name, isoA3? }]
   selectedCountryId,
   onSelect,
-  onFitEnd,                   // callback fin d’anim (ex: activer la data)
+  onFitEnd,                  // appelé fin d’anim (ex: activer la data)
   height = 460,
   maxZoom = 8,
   fitOnSelect = true,
-  animationDuration = 700,    // plus lent & fluide
+  animationDuration = 700,   // plus lent & fluide
 }) {
   const [features, setFeatures] = useState([]);
+  const [isPanning, setIsPanning] = useState(false);
 
   // Dimensions & projection
   const width = 960, vbHeight = 480;
@@ -76,7 +71,7 @@ export default function CountryMapSelector({
     return m;
   }, [countries]);
 
-  // Init d3-zoom
+  // Init d3-zoom (drag pour panner + molette/pinch pour zoom)
   useEffect(() => {
     if (!svgRef.current || !gRef.current) return;
 
@@ -86,21 +81,28 @@ export default function CountryMapSelector({
     const behavior = zoom()
       .scaleExtent([1, maxZoom])
       .translateExtent([[0, 0], [width, vbHeight]])
-      // ⚠️ n’intercepte pas les clics simples (laisser onClick fonctionner)
+      .clickDistance(4)              // tolérance : les petits mouvements restent des clics
       .filter((event) => {
-        if (event.type === "wheel" || event.type === "touchstart") return true; // zoom molette/pinch
-        // Pour pan à la souris, activer seulement si Shift est tenu (optionnel) :
-        if (event.type === "mousedown") return event.shiftKey === true;
-        return false;
+        // Autoriser : molette, touch, mousedown (drag pour panner)
+        return event.type === "wheel" || event.type === "touchstart" || event.type === "mousedown";
+      })
+      .on("start", () => {
+        setIsPanning(true);
+        // boost perf pendant le pan
+        gSel.style("will-change", "transform").attr("shape-rendering", "optimizeSpeed");
       })
       .on("zoom", (event) => {
         currentTransformRef.current = event.transform;
         gSel.attr("transform", event.transform);
+      })
+      .on("end", () => {
+        setIsPanning(false);
+        gSel.style("will-change", null).attr("shape-rendering", "geometricPrecision");
       });
 
     svgSel.call(behavior);
 
-    // Reset au double-clic (on garde notre handler custom)
+    // Reset au double-clic
     svgSel.on("dblclick.zoom", null);
     svgSel.on("dblclick", () => {
       svgSel.interrupt().transition().duration(320).call(behavior.transform, zoomIdentity);
@@ -111,7 +113,7 @@ export default function CountryMapSelector({
     return () => { svgSel.on(".zoom", null); };
   }, [maxZoom, width, vbHeight, onFitEnd]);
 
-  // Fit helper
+  // Fit helper (zoom/recentrage animé)
   const fitTo = (feature, countryIdForCallback) => {
     if (!feature || !svgRef.current || !zoomBehaviorRef.current) return;
 
@@ -137,7 +139,6 @@ export default function CountryMapSelector({
     }
 
     const svgSel = select(svgRef.current);
-
     svgSel.interrupt();
     requestAnimationFrame(() => {
       svgSel
@@ -173,7 +174,7 @@ export default function CountryMapSelector({
     <div className="rounded-2xl bg-white p-3 shadow">
       <div className="mb-2 flex items-center justify-between">
         <div className="text-sm text-gray-600">
-          Zoom : molette/pinch • Pan : <kbd>Shift</kbd> + glisser • Double-clic : reset
+          Zoom : molette/pinch • Pan : glisser • Double-clic : reset
         </div>
         <button
           className="rounded-lg border px-2 py-1 text-xs text-gray-700 hover:bg-gray-50"
@@ -190,11 +191,11 @@ export default function CountryMapSelector({
       <svg
         ref={svgRef}
         viewBox={`0 0 ${width} ${vbHeight}`}
-        style={{ width: "100%", height, touchAction: "none" }}
+        style={{ width: "100%", height, touchAction: "none", cursor: isPanning ? "grabbing" : "grab" }}
         role="img"
         aria-label="Sélecteur de pays interactif"
       >
-        {/* Fond uni */}
+        {/* Fond uni (sert aussi de surface de pan si on attrape le “vide”) */}
         <rect x="0" y="0" width={width} height={vbHeight} fill="#ffffff" rx="16" />
 
         {/* Groupe zoomable */}
@@ -214,7 +215,7 @@ export default function CountryMapSelector({
             const stroke = isSelected ? "#0f172a" : "#334155";
             const strokeWidth = isSelected ? 1.1 : 0.8;
 
-            // clé unique (évite ISO_A3 === "-99" dupliqué)
+            // clé unique (évite -99 dupliqué)
             const uniqueKey = (iso3 && iso3 !== "-99") ? iso3 : `${name}-${i}`;
 
             return (
@@ -235,7 +236,7 @@ export default function CountryMapSelector({
                 onMouseEnter={(e) => { if (available) e.currentTarget.setAttribute("fill", hoverColor(baseFill)); }}
                 onMouseLeave={(e) => { e.currentTarget.setAttribute("fill", baseFill); }}
                 onClick={() => {
-                  if (!available) return; // 👉 uniquement les pays colorés
+                  if (!available) return;
                   suppressNextFitRef.current = true; // évite 2e anim due au setState
                   onSelect?.(match.id);             // met à jour l’UI
                   fitTo(f, match.id);               // et zoom maintenant
