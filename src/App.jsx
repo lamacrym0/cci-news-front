@@ -1,4 +1,4 @@
-import React, { useEffect, useMemo, useState } from "react";
+import React, { useEffect, useMemo, useState, startTransition } from "react";
 import {
   collection,
   query,
@@ -20,7 +20,6 @@ import {
 import CountryMapSelector from "./components/CountryMapSelector";
 import CountrySearch from "./components/CountrySearch";
 
-
 /** Firebase */
 const firebaseConfig = {
   apiKey: import.meta.env.VITE_FIREBASE_API_KEY,
@@ -33,9 +32,9 @@ const db = getFirestore(app);
 /** Schéma */
 const COUNTRIES_COLLECTION = "countries";
 const RECORDS_COLLECTION = "records";
-const RELATION_FIELD = "countryId"; 
-const VALUE_FIELD_CANDIDATES = ["value"];
-const TIMESTAMP_FIELD_CANDIDATES = ["dateTime"];
+const RELATION_FIELD = "countryId"; // ou "countryRef"
+const VALUE_FIELD = "value";
+const TS_FIELD = "dateTime";
 
 /** Utils */
 const formatDate = (d) =>
@@ -47,24 +46,24 @@ const formatDate = (d) =>
     minute: "2-digit",
   }).format(d);
 
-const pickFirst = (obj, keys, fallback = undefined) => {
-  for (const k of keys) if (obj?.[k] !== undefined) return obj[k];
-  return fallback;
-};
-
 export default function CCIDashboard() {
-  const [countries, setCountries] = useState([]); // [{id, name}]
-  const [selectedCountry, setSelectedCountry] = useState(""); // countryId
-  const [records, setRecords] = useState([]); // [{id, value, ts}]
+  // 🔵 pays pour l'UI (carte + recherche)
+  const [uiCountry, setUiCountry] = useState("");
+
+  // 🟢 pays actif pour la data (mis à jour après la fin de l'anim carte)
+  const [activeCountry, setActiveCountry] = useState("");
+
+  const [countries, setCountries] = useState([]); // [{id,name,isoA3?}]
+  const [records, setRecords] = useState([]);     // [{id,value,ts:Date}]
   const [loadingCountries, setLoadingCountries] = useState(true);
   const [loadingRecords, setLoadingRecords] = useState(false);
 
-  const selectedCountryName = useMemo(
-    () => countries.find((c) => c.id === selectedCountry)?.name || selectedCountry,
-    [countries, selectedCountry]
+  const activeCountryName = useMemo(
+    () => countries.find((c) => c.id === activeCountry)?.name || activeCountry,
+    [countries, activeCountry]
   );
 
-  /** Pays */
+  /** Charger la liste des pays (une fois) */
   useEffect(() => {
     let unsubscribe;
     (async () => {
@@ -73,46 +72,57 @@ export default function CCIDashboard() {
       unsubscribe = onSnapshot(qCountries, (snap) => {
         const list = snap.docs.map((d) => {
           const data = d.data() || {};
-          return { id: d.id, name: data.name ?? data.label ?? data.code ?? d.id };
+          return {
+            id: d.id,
+            name: data.name ?? data.label ?? data.code ?? d.id,
+            isoA3: data.isoA3 ?? data.codeA3,
+          };
         });
         list.sort((a, b) => a.name.localeCompare(b.name));
         setCountries(list);
         setLoadingCountries(false);
-        if (!selectedCountry && list.length) setSelectedCountry(list[0].id);
+        if (!uiCountry && list.length) setUiCountry(list[0].id);
       });
     })();
     return () => unsubscribe && unsubscribe();
-  }, [selectedCountry]);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
 
-  /** Records du pays sélectionné */
+  /** Records du pays ACTIF (après anim carte) */
   useEffect(() => {
-    if (!selectedCountry) return;
+    if (!activeCountry) return;
     let unsubscribe;
     (async () => {
       setLoadingRecords(true);
+
       let qRef;
       if (RELATION_FIELD === "countryRef") {
-        const cRef = doc(db, `${COUNTRIES_COLLECTION}/${selectedCountry}`);
+        const cRef = doc(db, `${COUNTRIES_COLLECTION}/${activeCountry}`);
         qRef = query(collection(db, RECORDS_COLLECTION), where(RELATION_FIELD, "==", cRef));
       } else {
-        qRef = query(collection(db, RECORDS_COLLECTION), where(RELATION_FIELD, "==", selectedCountry));
+        qRef = query(collection(db, RECORDS_COLLECTION), where(RELATION_FIELD, "==", activeCountry));
       }
+
       unsubscribe = onSnapshot(qRef, (snap) => {
         const rows = snap.docs.map((d) => {
           const data = d.data() || {};
-          const value = Number(pickFirst(data, VALUE_FIELD_CANDIDATES, NaN));
-          const tsRaw = pickFirst(data, TIMESTAMP_FIELD_CANDIDATES);
+          const value = Number(data?.[VALUE_FIELD]);
+          const tsRaw = data?.[TS_FIELD];
           const ts = tsRaw?.toDate ? tsRaw.toDate() : tsRaw ? new Date(tsRaw) : null;
-        return { id: d.id, value, ts };
+          return { id: d.id, value, ts };
         });
-        const clean = rows.filter((r) => Number.isFinite(r.value) && r.ts instanceof Date && !isNaN(r.ts));
+
+        const clean = rows.filter(
+          (r) => Number.isFinite(r.value) && r.ts instanceof Date && !isNaN(r.ts)
+        );
         clean.sort((a, b) => a.ts - b.ts);
-        setRecords(clean);
+
+        startTransition(() => setRecords(clean));
         setLoadingRecords(false);
       });
     })();
     return () => unsubscribe && unsubscribe();
-  }, [selectedCountry]);
+  }, [activeCountry]);
 
   /** Stats */
   const stats = useMemo(() => {
@@ -134,30 +144,29 @@ export default function CCIDashboard() {
   return (
     <div className="min-h-screen bg-gray-50 p-6">
       <div className="mx-auto max-w-6xl">
-        {/* Header + sélecteur */}
+        {/* Header + recherche */}
         <header className="mb-6 flex flex-col gap-3 sm:flex-row sm:items-end sm:justify-between">
           <div>
             <h1 className="text-2xl font-bold tracking-tight">Dashboard CCI</h1>
             <p className="text-sm text-gray-600">Évolution par pays</p>
           </div>
 
-          <div className="flex items-center gap-2">
-            <label className="text-sm text-gray-700">Pays</label>
-            <CountrySearch
-              countries={countries}
-              selectedCountryId={selectedCountry}
-              onSelect={setSelectedCountry}
-              loading={loadingCountries}
-            />
-
-          </div>
+          <CountrySearch
+            countries={countries}
+            selectedCountryId={uiCountry}
+            onSelect={setUiCountry}          // change l’UI (pas la data)
+            loading={loadingCountries}
+          />
         </header>
-        {/* Carte */}
-        <section className="mb-6 text-center text-xs text-gray-400">
+
+        {/* Carte : onFitEnd active la data */}
+        <section className="mb-6">
           <CountryMapSelector
-            countries={countries}                 // [{ id, name, isoA3? }]
-            selectedCountryId={selectedCountry}
-            onSelect={setSelectedCountry}
+            countries={countries}
+            selectedCountryId={uiCountry}
+            onSelect={setUiCountry}          // clic carte -> UI
+            onFitEnd={(id) => setActiveCountry(id || "")} // après anim -> data
+            animationDuration={700}
           />
         </section>
 
@@ -189,8 +198,8 @@ export default function CCIDashboard() {
         {/* Graphique */}
         <section className="mb-6 rounded-2xl bg-white p-4 shadow">
           <div className="mb-3 flex items-center justify-between">
-            <h2 className="text-lg font-semibold">Évolution CCI – {selectedCountryName || "…"}</h2>
-            {loadingRecords && <span className="text-xs text-gray-500">Chargement des données…</span>}
+            <h2 className="text-lg font-semibold">Évolution CCI – {activeCountryName || "…"}</h2>
+            {loadingRecords && <span className="text-xs text-gray-500">Chargement…</span>}
           </div>
           <div className="h-72 w-full">
             <ResponsiveContainer width="100%" height="100%">
@@ -241,7 +250,6 @@ export default function CCIDashboard() {
             </table>
           </div>
         </section>
-        
       </div>
     </div>
   );

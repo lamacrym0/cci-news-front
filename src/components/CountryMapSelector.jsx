@@ -3,7 +3,7 @@ import { geoEqualEarth, geoPath } from "d3-geo";
 import { zoom, zoomIdentity } from "d3-zoom";
 import { select } from "d3-selection";
 
-const GEOJSON_URL = "/world-countries-50m.geo.json"; // 50m conseillé (net en zoom)
+const GEOJSON_URL = "/world-countries-50m.geo.json"; // 50m = bon compromis qualité/perf
 
 const PALETTE = [
   "rgba(59,130,246,0.35)",
@@ -13,6 +13,7 @@ const PALETTE = [
   "rgba(139,92,246,0.35)",
   "rgba(14,165,233,0.35)",
 ];
+
 const hoverColor = (rgba) =>
   rgba.replace(/rgba\((\d+),\s*(\d+),\s*(\d+),\s*([0-9.]+)\)/, (_m, r, g, b) => `rgba(${r},${g},${b},0.6)`);
 
@@ -21,6 +22,7 @@ const hash = (s) => {
   for (let i = 0; i < (s?.length || 0); i++) h = (h * 31 + s.charCodeAt(i)) | 0;
   return Math.abs(h);
 };
+
 const norm = (s) =>
   s?.toString().normalize("NFD").replace(/\p{Diacritic}/gu, "").toLowerCase().replace(/[^a-z\s-]/g, "").trim();
 
@@ -28,13 +30,15 @@ export default function CountryMapSelector({
   countries = [],            // [{ id, name, isoA3? }]
   selectedCountryId,
   onSelect,
+  onFitEnd,                   // callback fin d’anim (ex: activer la data)
   height = 460,
   maxZoom = 8,
-  fitOnSelect = true,        // <— zoom/recentrage auto
+  fitOnSelect = true,
+  animationDuration = 700,    // plus lent & fluide
 }) {
   const [features, setFeatures] = useState([]);
 
-  // Dimensions & projection (ratio 2:1)
+  // Dimensions & projection
   const width = 960, vbHeight = 480;
   const projection = useMemo(
     () => geoEqualEarth().translate([width / 2, vbHeight / 2]).scale(160),
@@ -42,12 +46,14 @@ export default function CountryMapSelector({
   );
   const path = useMemo(() => geoPath(projection), [projection]);
 
-  // Refs pour la carte & le zoom
+  // Refs
   const svgRef = useRef(null);
   const gRef = useRef(null);
   const zoomBehaviorRef = useRef(null);
+  const currentTransformRef = useRef(zoomIdentity);
+  const suppressNextFitRef = useRef(false); // évite double anim (clic -> state -> effect)
 
-  // 1) Charger le GeoJSON
+  // Charger GeoJSON
   useEffect(() => {
     let mounted = true;
     fetch(GEOJSON_URL)
@@ -57,46 +63,100 @@ export default function CountryMapSelector({
     return () => { mounted = false; };
   }, []);
 
-  // 2) Lookups pays disponibles (ISO3 & nom)
+  // Lookups pays dispo
   const byIso = useMemo(() => {
     const m = new Map();
     for (const c of countries) if (c.isoA3) m.set(c.isoA3.toUpperCase(), c);
     return m;
   }, [countries]);
+
   const byName = useMemo(() => {
     const m = new Map();
     for (const c of countries) m.set(norm(c.name || c.id), c);
     return m;
   }, [countries]);
 
-  // 3) Initialiser d3-zoom
+  // Init d3-zoom
   useEffect(() => {
     if (!svgRef.current || !gRef.current) return;
 
     const svgSel = select(svgRef.current).on(".zoom", null);
+    const gSel = select(gRef.current);
+
     const behavior = zoom()
       .scaleExtent([1, maxZoom])
       .translateExtent([[0, 0], [width, vbHeight]])
+      // ⚠️ n’intercepte pas les clics simples (laisser onClick fonctionner)
+      .filter((event) => {
+        if (event.type === "wheel" || event.type === "touchstart") return true; // zoom molette/pinch
+        // Pour pan à la souris, activer seulement si Shift est tenu (optionnel) :
+        if (event.type === "mousedown") return event.shiftKey === true;
+        return false;
+      })
       .on("zoom", (event) => {
-        select(gRef.current).attr("transform", event.transform);
+        currentTransformRef.current = event.transform;
+        gSel.attr("transform", event.transform);
       });
 
     svgSel.call(behavior);
-    // Désactive le zoom auto sur double-clic et ajoute reset
+
+    // Reset au double-clic (on garde notre handler custom)
     svgSel.on("dblclick.zoom", null);
     svgSel.on("dblclick", () => {
-      svgSel.transition().duration(250).call(behavior.transform, zoomIdentity);
+      svgSel.interrupt().transition().duration(320).call(behavior.transform, zoomIdentity);
+      onFitEnd?.(null);
     });
 
     zoomBehaviorRef.current = behavior;
     return () => { svgSel.on(".zoom", null); };
-  }, [maxZoom, width, vbHeight]);
+  }, [maxZoom, width, vbHeight, onFitEnd]);
 
-  // 4) Zoom/recentrage quand selectedCountryId change (clic carte OU recherche)
+  // Fit helper
+  const fitTo = (feature, countryIdForCallback) => {
+    if (!feature || !svgRef.current || !zoomBehaviorRef.current) return;
+
+    const [[x0, y0], [x1, y1]] = path.bounds(feature);
+    const dx = x1 - x0, dy = y1 - y0;
+    if (dx <= 0 || dy <= 0) return;
+
+    const padding = 0.9;
+    const k = Math.max(1, Math.min(maxZoom, padding * Math.min(width / dx, vbHeight / dy)));
+    const x = (x0 + x1) / 2;
+    const y = (y0 + y1) / 2;
+
+    const target = zoomIdentity.translate(width / 2, vbHeight / 2).scale(k).translate(-x, -y);
+
+    // si déjà très proche, éviter anim inutile
+    const cur = currentTransformRef.current;
+    const near =
+      Math.abs(cur.k - target.k) < 0.01 &&
+      Math.hypot(cur.x - target.x, cur.y - target.y) < 2;
+    if (near) {
+      onFitEnd?.(countryIdForCallback ?? null);
+      return;
+    }
+
+    const svgSel = select(svgRef.current);
+
+    svgSel.interrupt();
+    requestAnimationFrame(() => {
+      svgSel
+        .transition()
+        .duration(animationDuration)
+        .call(zoomBehaviorRef.current.transform, target)
+        .on("end", () => onFitEnd?.(countryIdForCallback ?? null));
+    });
+  };
+
+  // Fit quand selectedCountryId change (barre de recherche etc.)
   useEffect(() => {
-    if (!fitOnSelect || !selectedCountryId || !features.length || !svgRef.current || !zoomBehaviorRef.current) return;
+    if (!fitOnSelect || !selectedCountryId || !features.length) return;
 
-    // Trouver la feature correspondant au pays sélectionné
+    if (suppressNextFitRef.current) { // clic a déjà lancé fit
+      suppressNextFitRef.current = false;
+      return;
+    }
+
     const feature = features.find((f) => {
       const p = f.properties || {};
       const iso3 = (p.ISO_A3 || p.ADM0_A3 || p.iso_a3 || p.ISO3 || p.id || "").toString().toUpperCase();
@@ -106,36 +166,21 @@ export default function CountryMapSelector({
     });
     if (!feature) return;
 
-    const [[x0, y0], [x1, y1]] = path.bounds(feature);
-    const dx = x1 - x0;
-    const dy = y1 - y0;
-    if (dx <= 0 || dy <= 0) return;
-
-    // padding visuel ~10%
-    const k = Math.max(1, Math.min(maxZoom, 0.9 * Math.min(width / dx, vbHeight / dy)));
-    const x = (x0 + x1) / 2;
-    const y = (y0 + y1) / 2;
-
-    const t = zoomIdentity
-      .translate(width / 2, vbHeight / 2)
-      .scale(k)
-      .translate(-x, -y);
-
-    const svgSel = select(svgRef.current);
-    svgSel.transition().duration(450).call(zoomBehaviorRef.current.transform, t);
-  }, [selectedCountryId, features, byIso, byName, fitOnSelect, maxZoom, path, width, vbHeight]);
+    fitTo(feature, selectedCountryId);
+  }, [selectedCountryId, features, byIso, byName, fitOnSelect, animationDuration]);
 
   return (
     <div className="rounded-2xl bg-white p-3 shadow">
       <div className="mb-2 flex items-center justify-between">
         <div className="text-sm text-gray-600">
-          Zoom : molette/pinch • Pan : glisser • Double-clic : reset
+          Zoom : molette/pinch • Pan : <kbd>Shift</kbd> + glisser • Double-clic : reset
         </div>
         <button
           className="rounded-lg border px-2 py-1 text-xs text-gray-700 hover:bg-gray-50"
           onClick={() => {
             const svgSel = select(svgRef.current);
-            svgSel.transition().duration(200).call(zoomBehaviorRef.current.transform, zoomIdentity);
+            svgSel.interrupt().transition().duration(280).call(zoomBehaviorRef.current.transform, zoomIdentity);
+            onFitEnd?.(null);
           }}
         >
           Reset
@@ -167,11 +212,14 @@ export default function CountryMapSelector({
               ? PALETTE[hash(match?.id || iso3 || name) % PALETTE.length]
               : "#e5e7eb";
             const stroke = isSelected ? "#0f172a" : "#334155";
-            const strokeWidth = isSelected ? 1.2 : 0.8;
+            const strokeWidth = isSelected ? 1.1 : 0.8;
+
+            // clé unique (évite ISO_A3 === "-99" dupliqué)
+            const uniqueKey = (iso3 && iso3 !== "-99") ? iso3 : `${name}-${i}`;
 
             return (
               <path
-                key={iso3 || i}
+                key={uniqueKey}
                 d={path(f)}
                 fill={baseFill}
                 stroke={stroke}
@@ -181,12 +229,17 @@ export default function CountryMapSelector({
                   shapeRendering: "geometricPrecision",
                   strokeLinejoin: "round",
                   strokeLinecap: "round",
-                  transition: "fill 120ms, stroke 120ms, strokeWidth 120ms",
+                  transition: "fill 120ms, stroke 120ms",
                   cursor: available ? "pointer" : "default",
                 }}
                 onMouseEnter={(e) => { if (available) e.currentTarget.setAttribute("fill", hoverColor(baseFill)); }}
                 onMouseLeave={(e) => { e.currentTarget.setAttribute("fill", baseFill); }}
-                onClick={() => available && onSelect?.(match.id)}
+                onClick={() => {
+                  if (!available) return; // 👉 uniquement les pays colorés
+                  suppressNextFitRef.current = true; // évite 2e anim due au setState
+                  onSelect?.(match.id);             // met à jour l’UI
+                  fitTo(f, match.id);               // et zoom maintenant
+                }}
               />
             );
           })}
