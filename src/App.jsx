@@ -17,7 +17,9 @@ import {
   Tooltip,
   ResponsiveContainer,
 } from "recharts";
-import CountryMapSelector from "./CountryMapSelector";
+import CountryMapSelector from "./components/CountryMapSelector";
+import CountrySearch from "./components/CountrySearch";
+
 
 /** Firebase */
 const firebaseConfig = {
@@ -141,25 +143,17 @@ export default function CCIDashboard() {
 
           <div className="flex items-center gap-2">
             <label className="text-sm text-gray-700">Pays</label>
-            <select
-              className="rounded-xl border border-gray-300 bg-white px-3 py-2 text-sm shadow-sm focus:border-gray-400 focus:outline-none"
-              value={selectedCountry}
-              onChange={(e) => setSelectedCountry(e.target.value)}
-              disabled={loadingCountries || countries.length === 0}
-            >
-              {loadingCountries && <option>Chargement…</option>}
-              {!loadingCountries && countries.length === 0 && <option>Aucun pays</option>}
-              {!loadingCountries &&
-                countries.map((c) => (
-                  <option key={c.id} value={c.id}>
-                    {c.name}
-                  </option>
-                ))}
-            </select>
+            <CountrySearch
+              countries={countries}
+              selectedCountryId={selectedCountry}
+              onSelect={setSelectedCountry}
+              loading={loadingCountries}
+            />
+
           </div>
         </header>
         {/* Carte */}
-        <section className="mt-6 text-center text-xs text-gray-400">
+        <section className="mb-6 text-center text-xs text-gray-400">
           <CountryMapSelector
             countries={countries}                 // [{ id, name, isoA3? }]
             selectedCountryId={selectedCountry}
