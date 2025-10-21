@@ -17,6 +17,7 @@ import {
   Tooltip,
   ResponsiveContainer,
 } from "recharts";
+import CountryMapSelector from "./CountryMapSelector";
 
 /** Firebase */
 const firebaseConfig = {
@@ -157,6 +158,14 @@ export default function CCIDashboard() {
             </select>
           </div>
         </header>
+        {/* Carte */}
+        <section className="mt-6 text-center text-xs text-gray-400">
+          <CountryMapSelector
+            countries={countries}                 // [{ id, name, isoA3? }]
+            selectedCountryId={selectedCountry}
+            onSelect={setSelectedCountry}
+          />
+        </section>
 
         {/* Stats */}
         <section className="mb-6 grid grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-4">
@@ -238,6 +247,7 @@ export default function CCIDashboard() {
             </table>
           </div>
         </section>
+        
       </div>
     </div>
   );
