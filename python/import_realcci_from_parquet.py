@@ -149,6 +149,7 @@ def ensure_country_doc(db: Client, iso3: str, name_en: str, batch: WriteBatch) -
     Retourne la référence du document.
     """
     doc_ref = db.collection("countries").document(iso3)
+    print(f"country_ref:{doc_ref}")
     batch.set(doc_ref, {"name": name_en}, merge=True)
     return doc_ref
 
@@ -166,12 +167,13 @@ def write_realcci_doc(
     """
     epoch_s = int(ts_dt.timestamp())
     iso3 = country_ref.id
+    print(f"country_ref:{country_ref}")
     doc_id = f"{iso3}_{epoch_s}"
     doc_ref = db.collection("realCCI").document(doc_id)
     batch.set(
         doc_ref,
         {
-            "country": country_ref,
+            "countryId": country_ref.id,  
             "value": float(value) if pd.notna(value) else None,
             "dateTime": ts_dt,   # datetime aware (UTC) -> Firestore Timestamp
         },
@@ -251,6 +253,7 @@ def run(
             continue
 
         country_ref = db.collection("countries").document(iso3)
+        print(country_ref.id)
         write_realcci_doc(db, batch, country_ref, val, ts_dt)
         ops += 1
         total_written += 1

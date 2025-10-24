@@ -16,6 +16,7 @@ import {
   CartesianGrid,
   Tooltip,
   ResponsiveContainer,
+  Legend,
 } from "recharts";
 import CountryMapSelector from "./components/CountryMapSelector";
 import CountrySearch from "./components/CountrySearch";
@@ -31,12 +32,13 @@ const db = getFirestore(app);
 
 /** Schéma */
 const COUNTRIES_COLLECTION = "countries";
-const RECORDS_COLLECTION = "records";
-const RELATION_FIELD = "countryId"; 
+const RECORDS_COLLECTION   = "records";
+const REALCCI_COLLECTION   = "realCCI";
+const RELATION_FIELD = "countryId";
 const VALUE_FIELD = "value";
 const TS_FIELD = "dateTime";
 
-/** Utils */
+/** Utils (stats/cartes -> date & heure) */
 const formatDate = (d) =>
   new Intl.DateTimeFormat(undefined, {
     year: "2-digit",
@@ -46,15 +48,21 @@ const formatDate = (d) =>
     minute: "2-digit",
   }).format(d);
 
-export default function CCIDashboard() {
-  // pays pour l'UI (carte + recherche)
-  const [uiCountry, setUiCountry] = useState("");
+/** Utils (axe X du graphe -> date seule) */
+const formatDateAxis = (d) =>
+  new Intl.DateTimeFormat(undefined, {
+    year: "2-digit",
+    month: "2-digit",
+    day: "2-digit",
+  }).format(d);
 
-  // pays actif pour la data (mis à jour après la fin de l'anim carte)
+export default function CCIDashboard() {
+  const [uiCountry, setUiCountry] = useState("");
   const [activeCountry, setActiveCountry] = useState("");
 
-  const [countries, setCountries] = useState([]); 
-  const [records, setRecords] = useState([]);     
+  const [countries, setCountries] = useState([]);
+  const [records, setRecords] = useState([]);         // série calculée
+  const [realRecords, setRealRecords] = useState([]); // série réelle (realCCI)
   const [loadingCountries, setLoadingCountries] = useState(true);
   const [loadingRecords, setLoadingRecords] = useState(false);
 
@@ -63,7 +71,7 @@ export default function CCIDashboard() {
     [countries, activeCountry]
   );
 
-  /** Charger la liste des pays (une fois) */
+  /** Pays (une fois) */
   useEffect(() => {
     let unsubscribe;
     (async () => {
@@ -88,20 +96,19 @@ export default function CCIDashboard() {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
-  /** Records du pays ACTIF */
+  /** Série 1: records */
   useEffect(() => {
     if (!activeCountry) return;
     let unsubscribe;
     (async () => {
       setLoadingRecords(true);
-
-      let qRef;
-      if (RELATION_FIELD === "countryRef") {
-        const cRef = doc(db, `${COUNTRIES_COLLECTION}/${activeCountry}`);
-        qRef = query(collection(db, RECORDS_COLLECTION), where(RELATION_FIELD, "==", cRef));
-      } else {
-        qRef = query(collection(db, RECORDS_COLLECTION), where(RELATION_FIELD, "==", activeCountry));
-      }
+      const qRef =
+        RELATION_FIELD === "countryRef"
+          ? query(
+              collection(db, RECORDS_COLLECTION),
+              where(RELATION_FIELD, "==", doc(db, `${COUNTRIES_COLLECTION}/${activeCountry}`))
+            )
+          : query(collection(db, RECORDS_COLLECTION), where(RELATION_FIELD, "==", activeCountry));
 
       unsubscribe = onSnapshot(qRef, (snap) => {
         const rows = snap.docs.map((d) => {
@@ -111,12 +118,8 @@ export default function CCIDashboard() {
           const ts = tsRaw?.toDate ? tsRaw.toDate() : tsRaw ? new Date(tsRaw) : null;
           return { id: d.id, value, ts };
         });
-
-        const clean = rows.filter(
-          (r) => Number.isFinite(r.value) && r.ts instanceof Date && !isNaN(r.ts)
-        );
+        const clean = rows.filter((r) => Number.isFinite(r.value) && r.ts instanceof Date && !isNaN(r.ts));
         clean.sort((a, b) => a.ts - b.ts);
-
         startTransition(() => setRecords(clean));
         setLoadingRecords(false);
       });
@@ -124,7 +127,36 @@ export default function CCIDashboard() {
     return () => unsubscribe && unsubscribe();
   }, [activeCountry]);
 
-  /** Stats */
+  /** Série 2: realCCI */
+  useEffect(() => {
+    if (!activeCountry) return;
+    let unsubscribe;
+    (async () => {
+      const qRef =
+        RELATION_FIELD === "countryRef"
+          ? query(
+              collection(db, REALCCI_COLLECTION),
+              where(RELATION_FIELD, "==", doc(db, `${COUNTRIES_COLLECTION}/${activeCountry}`))
+            )
+          : query(collection(db, REALCCI_COLLECTION), where(RELATION_FIELD, "==", activeCountry));
+
+      unsubscribe = onSnapshot(qRef, (snap) => {
+        const rows = snap.docs.map((d) => {
+          const data = d.data() || {};
+          const value = Number(data?.[VALUE_FIELD]);
+          const tsRaw = data?.[TS_FIELD];
+          const ts = tsRaw?.toDate ? tsRaw.toDate() : tsRaw ? new Date(tsRaw) : null;
+          return { id: d.id, value, ts };
+        });
+        const clean = rows.filter((r) => Number.isFinite(r.value) && r.ts instanceof Date && !isNaN(r.ts));
+        clean.sort((a, b) => a.ts - b.ts);
+        startTransition(() => setRealRecords(clean));
+      });
+    })();
+    return () => unsubscribe && unsubscribe();
+  }, [activeCountry]);
+
+  /** Stats (records) */
   const stats = useMemo(() => {
     if (!records.length) return null;
     const values = records.map((r) => r.value);
@@ -135,11 +167,45 @@ export default function CCIDashboard() {
     return { latest, min, max, avg };
   }, [records]);
 
-  /** Data chart */
-  const chartData = useMemo(
-    () => records.map((r) => ({ time: r.ts, label: formatDate(r.ts), cci: r.value })),
-    [records]
-  );
+  /** Stats (realCCI) */
+  const statsReal = useMemo(() => {
+    if (!realRecords.length) return null;
+    const values = realRecords.map((r) => r.value);
+    const latest = realRecords[realRecords.length - 1];
+    const min = Math.min(...values);
+    const max = Math.max(...values);
+    const avg = values.reduce((a, b) => a + b, 0) / values.length;
+    return { latest, min, max, avg };
+  }, [realRecords]);
+
+  /** Domaine Y basé sur les deux séries */
+  const yDomain = useMemo(() => {
+    const values = [...records, ...realRecords].map((r) => r.value).filter(Number.isFinite);
+    if (!values.length) return ["auto", "auto"];
+    const min = Math.min(...values);
+    const max = Math.max(...values);
+    const range = max - min;
+    const pad = range === 0 ? Math.max(1, Math.abs(max) * 0.05) : range * 0.05;
+    return [min - pad, max + pad];
+  }, [records, realRecords]);
+
+  /** Fusion pour le graphe (label = date seule) */
+  const chartData = useMemo(() => {
+    const byTime = new Map();
+    const put = (r, key) => {
+      const t = r.ts.getTime();
+      if (!byTime.has(t)) {
+        byTime.set(t, {
+          time: r.ts,
+          label: formatDateAxis(r.ts), // <-- date sans heure pour l’axe X
+        });
+      }
+      byTime.get(t)[key] = r.value;
+    };
+    records.forEach((r) => put(r, "cciRecords"));
+    realRecords.forEach((r) => put(r, "cciReal"));
+    return Array.from(byTime.values()).sort((a, b) => a.time - b.time);
+  }, [records, realRecords]);
 
   return (
     <div className="min-h-screen bg-gray-50 p-6">
@@ -154,26 +220,29 @@ export default function CCIDashboard() {
           <CountrySearch
             countries={countries}
             selectedCountryId={uiCountry}
-            onSelect={setUiCountry}          
+            onSelect={setUiCountry}
             loading={loadingCountries}
           />
         </header>
 
-        {/* Carte : onFitEnd active la data */}
+        {/* Carte */}
         <section className="mb-6">
           <CountryMapSelector
             countries={countries}
             selectedCountryId={uiCountry}
-            onSelect={setUiCountry}          
-            onFitEnd={(id) => setActiveCountry(id || "")} 
+            onSelect={setUiCountry}
+            onFitEnd={(id) => setActiveCountry(id || "")}
             animationDuration={700}
           />
         </section>
 
-        {/* Stats */}
-        <section className="mb-6 grid grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-4">
+        <div>
+          <h3 className="mb-1 text-2xl font-bold tracking-tight">CCI calculé</h3>
+        </div>
+        {/* Stats (calculées) */}
+        <section className="mb-4 grid grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-4">
           <div className="rounded-2xl bg-white p-4 shadow">
-            <div className="text-xs text-gray-500">Dernière valeur</div>
+            <div className="text-xs text-gray-500">Dernière valeur (calculée)</div>
             <div className="mt-1 text-2xl font-semibold">
               {stats?.latest ? stats.latest.value.toFixed(2) : "—"}
             </div>
@@ -195,7 +264,41 @@ export default function CCIDashboard() {
           </div>
         </section>
 
-        {/* Graphique */}
+        <div>
+          <h3 className="mb-1 text-2xl font-bold tracking-tight">CCI officiel</h3>
+        </div>
+        {/* Stats (réelles) */}
+        <section className="mb-6 grid grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-4">
+          <div className="rounded-2xl bg-white p-4 shadow">
+            <div className="text-xs text-gray-500">Dernière valeur (réelle)</div>
+            <div className="mt-1 text-2xl font-semibold">
+              {statsReal?.latest ? statsReal.latest.value.toFixed(2) : "—"}
+            </div>
+            <div className="text-xs text-gray-400">
+              {statsReal?.latest ? formatDate(statsReal.latest.ts) : ""}
+            </div>
+          </div>
+          <div className="rounded-2xl bg-white p-4 shadow">
+            <div className="text-xs text-gray-500">Moyenne (réelle)</div>
+            <div className="mt-1 text-2xl font-semibold">
+              {statsReal ? statsReal.avg.toFixed(2) : "—"}
+            </div>
+          </div>
+          <div className="rounded-2xl bg-white p-4 shadow">
+            <div className="text-xs text-gray-500">Min (réel)</div>
+            <div className="mt-1 text-2xl font-semibold">
+              {statsReal ? statsReal.min.toFixed(2) : "—"}
+            </div>
+          </div>
+          <div className="rounded-2xl bg-white p-4 shadow">
+            <div className="text-xs text-gray-500">Max (réel)</div>
+            <div className="mt-1 text-2xl font-semibold">
+              {statsReal ? statsReal.max.toFixed(2) : "—"}
+            </div>
+          </div>
+        </section>
+
+        {/* Graphique 2 lignes (axe X = date seule) */}
         <section className="mb-6 rounded-2xl bg-white p-4 shadow">
           <div className="mb-3 flex items-center justify-between">
             <h2 className="text-lg font-semibold">Évolution CCI – {activeCountryName || "…"}</h2>
@@ -206,18 +309,40 @@ export default function CCIDashboard() {
               <LineChart data={chartData} margin={{ top: 10, right: 20, bottom: 10, left: 0 }}>
                 <CartesianGrid strokeDasharray="3 3" />
                 <XAxis dataKey="label" minTickGap={24} />
-                <YAxis />
-                <Tooltip
-                  formatter={(v) => (typeof v === "number" ? v.toFixed(2) : v)}
-                  labelFormatter={(l) => `Date: ${l}`}
+                <YAxis
+                  domain={yDomain}
+                  tickCount={6}
+                  allowDecimals
+                  tickFormatter={(v) => (Number.isFinite(v) ? v.toFixed(2) : v)}
                 />
-                <Line type="monotone" dataKey="cci" dot={false} strokeWidth={2} />
+                <Tooltip
+                  formatter={(v, name) =>
+                    typeof v === "number" ? [v.toFixed(2), name] : [v, name]
+                  }
+                  labelFormatter={(l) => `Date: ${l}`} // l = date seule
+                />
+                <Legend />
+                <Line
+                  type="monotone"
+                  dataKey="cciRecords"
+                  name="CCI calculé"
+                  dot={false}
+                  strokeWidth={2}
+                />
+                <Line
+                  type="monotone"
+                  dataKey="cciReal"
+                  name="CCI officiel"
+                  dot={false}
+                  strokeWidth={2}
+                  strokeDasharray="4 2"
+                />
               </LineChart>
             </ResponsiveContainer>
           </div>
         </section>
 
-        {/* Tableau */}
+        {/* Tableau (records) */}
         <section className="rounded-2xl bg-white p-4 shadow">
           <h2 className="mb-3 text-lg font-semibold">Derniers enregistrements</h2>
           <div className="overflow-x-auto">
